@@ -30,12 +30,10 @@ Windows may show suggested groups of apps ahead of the layouts. Turn on
 **Hide Windows app suggestions** to put **1 x 2** in the top-left corner.
 All built-in layouts and suggestions stay visible by default.
 
-In **Settings**, hide any of the six built-in layout types individually or
-select **Hide all default Windows 11 layouts** to keep only enabled extras.
-To show only two rows, select that option, enable **1 x 2** and disable
-**4 x 1** and **2 + 1 + 2**. On displays where Windows already offers two
-rows, the mod reuses that layout. To hide it there, turn off **1 x 2** and
-hide the default 50/50 split.
+Under **Settings → Default Windows 11 layouts**, choose which of the six
+built-in layouts to hide. On displays where Windows already offers two
+rows, the mod reuses that layout. To hide it there, turn off **1 x 2**
+and select **Hide two equal columns (50/50)**.
 
 Windows only snaps to zones that touch at least two edges of the screen. A
 3 x 2 grid can't work natively because its middle cells touch only one edge;
@@ -76,22 +74,25 @@ Based on *Windows 11 Native Four Column Snap Layout* by
 - hideAppSuggestions: false
   $name: Hide Windows app suggestions
   $description: Hide the cards with app icons before the layouts in the flyout and Snap Bar.
-- hideAllDefaults: false
-  $name: Hide all default Windows 11 layouts
-  $description: Keep only enabled extras. Turn this off to use the switches below.
-- hideEqualSplit: false
-  $name: Hide the default 50/50 split
-  $description: Applies to two columns or rows. An enabled 1 x 2 layout stays visible.
-- hideUnequalSplit: false
-  $name: Hide two unequal panes
-- hideThirds: false
-  $name: Hide three equal panes
-- hideSideStack: false
-  $name: Hide one half with two stacked quarters
-- hideQuad: false
-  $name: Hide the 2 x 2 grid
-- hideWideCenter: false
-  $name: Hide three panes with a larger center
+- defaultLayouts:
+  - hideEqualSplit: false
+    $name: Hide two equal columns (50/50)
+    $description: In portrait, this hides two equal rows unless 1 x 2 is enabled.
+  - hideUnequalSplit: false
+    $name: Hide two columns with a wider left side
+    $description: The split varies by screen size. In portrait, the top row is taller.
+  - hideThirds: false
+    $name: Hide three equal columns
+    $description: In portrait, this hides three equal rows.
+  - hideSideStack: false
+    $name: Hide one pane on the left and two stacked on the right
+    $description: In portrait, one pane spans the top and two sit side by side below.
+  - hideQuad: false
+    $name: Hide four equal panes (2 x 2 grid)
+  - hideWideCenter: false
+    $name: Hide three columns with a wider center
+    $description: In portrait, the middle row is taller than the top and bottom rows.
+  $name: Default Windows 11 layouts
 */
 // ==/WindhawkModSettings==
 
@@ -176,7 +177,6 @@ static_assert(LayoutsFit());
 
 struct Settings {
     bool enabled[ARRAYSIZE(kGrids)];
-    bool hideAll : 1;
     bool hideEqualSplit : 1;
     bool hideUnequalSplit : 1;
     bool hideThirds : 1;
@@ -339,10 +339,6 @@ bool PatchToLayout(void* layout, const LayoutSpec& spec) {
 }
 
 bool HideDefault(const void* layout, SIZE_T zones, const Settings& settings) {
-    if (settings.hideAll) {
-        return true;
-    }
-
     const unsigned int columns = U32(layout, kLayoutColumns);
     const unsigned int rows = U32(layout, kLayoutRows);
     if (columns == 2 && rows == 2) {
@@ -398,8 +394,7 @@ bool ApplyLayoutSettings(RawVector* vec, bool addCustom) {
             halves = layout;
         }
 
-        // Portrait sets already include 1 x 2. Reuse it even if the user
-        // hides all defaults and wants only the added layouts.
+        // Reuse the portrait 1 x 2 split even if the default split is hidden.
         bool keep = !HideDefault(layout, zones, settings);
         for (SIZE_T g = 0; g < ARRAYSIZE(kGrids); g++) {
             if (settings.enabled[g] && MatchesSpec(layout, kGrids[g])) {
@@ -624,14 +619,17 @@ void LoadSettings() {
     for (SIZE_T i = 0; i < ARRAYSIZE(kGrids); i++) {
         settings.enabled[i] = Wh_GetIntSetting(kGrids[i].setting) != 0;
     }
-    settings.hideAll = Wh_GetIntSetting(L"hideAllDefaults") != 0;
-    settings.hideEqualSplit = Wh_GetIntSetting(L"hideEqualSplit") != 0;
-    settings.hideUnequalSplit = Wh_GetIntSetting(L"hideUnequalSplit") != 0;
-    settings.hideThirds = Wh_GetIntSetting(L"hideThirds") != 0;
-    settings.hideSideStack = Wh_GetIntSetting(L"hideSideStack") != 0;
-    settings.hideQuad = Wh_GetIntSetting(L"hideQuad") != 0;
-    settings.hideWideCenter = Wh_GetIntSetting(L"hideWideCenter") != 0;
     settings.hideAppSuggestions = Wh_GetIntSetting(L"hideAppSuggestions") != 0;
+    settings.hideEqualSplit =
+        Wh_GetIntSetting(L"defaultLayouts.hideEqualSplit") != 0;
+    settings.hideUnequalSplit =
+        Wh_GetIntSetting(L"defaultLayouts.hideUnequalSplit") != 0;
+    settings.hideThirds = Wh_GetIntSetting(L"defaultLayouts.hideThirds") != 0;
+    settings.hideSideStack =
+        Wh_GetIntSetting(L"defaultLayouts.hideSideStack") != 0;
+    settings.hideQuad = Wh_GetIntSetting(L"defaultLayouts.hideQuad") != 0;
+    settings.hideWideCenter =
+        Wh_GetIntSetting(L"defaultLayouts.hideWideCenter") != 0;
     g_settings.store(settings);
 }
 
