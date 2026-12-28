@@ -19,13 +19,14 @@ ultrawide monitors (for example 3440 x 1440):
 
 | Layout    | Zones |
 |-----------|-------|
+| 1 x 2     | two equal, full-width rows |
 | 4 x 1     | four equal columns |
 | 2 + 1 + 2 | left and right columns split into top/bottom halves, full-height middle column (five zones) |
-| 1 x 2     | two equal, full-width rows |
 
 These are real Windows Snap Layouts, not an overlay. They appear in the
 **Snap Bar** (drag a window to the top of the screen), the **maximize button
-flyout** and **Win+Z**. All built-in layouts stay visible by default.
+flyout** and **Win+Z**. When enabled, **1 x 2** comes first. All built-in
+layouts stay visible by default.
 
 In **Settings**, hide any of the six built-in layout types individually or
 select **Hide all default Windows 11 layouts** to keep only enabled extras.
@@ -59,6 +60,9 @@ Based on *Windows 11 Native Four Column Snap Layout* by
 
 // ==WindhawkModSettings==
 /*
+- enable1x2: true
+  $name: Enable 1 x 2 layout
+  $description: Show equal top and bottom halves first, even when defaults are hidden
 - enable4x1: true
   $name: Enable 4 x 1 layout
   $description: Four equal vertical columns
@@ -67,9 +71,6 @@ Based on *Windows 11 Native Four Column Snap Layout* by
   $description: >-
     Left and right columns split into top and bottom halves, with a
     full-height middle column (five zones)
-- enable1x2: true
-  $name: Enable 1 x 2 layout
-  $description: Show equal top and bottom halves even when defaults are hidden
 - hideAllDefaults: false
   $name: Hide all default Windows 11 layouts
   $description: Keep only enabled extras. Turn this off to use the switches below.
@@ -91,6 +92,7 @@ Based on *Windows 11 Native Four Column Snap Layout* by
 
 #include <windhawk_utils.h>
 
+#include <algorithm>
 #include <atomic>
 
 namespace {
@@ -125,6 +127,7 @@ struct LayoutSpec {
     const wchar_t* setting;
     const ZoneSpec* zones;
     unsigned int zoneCount;
+    bool showFirst = false;
 };
 
 constexpr ZoneSpec kQuadZones[] = {
@@ -148,9 +151,9 @@ constexpr ZoneSpec k212Zones[] = {
     {2, 1, 1, 1, L"BottomRightQuarterZone"}};
 
 constexpr LayoutSpec kGrids[] = {
+    {1, 2, L"enable1x2", k1x2Zones, ARRAYSIZE(k1x2Zones), true},
     {4, 1, L"enable4x1", k4x1Zones, ARRAYSIZE(k4x1Zones)},
-    {3, 2, L"enable212", k212Zones, ARRAYSIZE(k212Zones)},
-    {1, 2, L"enable1x2", k1x2Zones, ARRAYSIZE(k1x2Zones)}};
+    {3, 2, L"enable212", k212Zones, ARRAYSIZE(k212Zones)}};
 constexpr bool LayoutsFit() {
     for (const LayoutSpec& spec : kGrids) {
         if (spec.zoneCount > kMaxReasonableZoneCount) {
@@ -354,7 +357,7 @@ bool HideDefault(const void* layout, SIZE_T zones, const Settings& settings) {
     return false;
 }
 
-// Return whether we appended any custom layouts during this call.
+// Return whether we added any custom layouts during this call.
 bool ApplyLayoutSettings(RawVector* vec, bool addCustom) {
     const SIZE_T count = GetVectorCount(vec, kSnapLayoutSize);
     if (!count || count > kMaxReasonableLayoutCount ||
@@ -372,6 +375,7 @@ bool ApplyLayoutSettings(RawVector* vec, bool addCustom) {
     };
     Entry entries[kMaxReasonableLayoutCount];
     SIZE_T total = 0;
+    SIZE_T firstIndex = 0;
     bool present[ARRAYSIZE(kGrids)] = {};
     for (SIZE_T i = 0; i < count; i++) {
         const BYTE* layout = (const BYTE*)vec->first + i * kSnapLayoutSize;
@@ -392,6 +396,9 @@ bool ApplyLayoutSettings(RawVector* vec, bool addCustom) {
         bool keep = !HideDefault(layout, zones, settings);
         for (SIZE_T g = 0; g < ARRAYSIZE(kGrids); g++) {
             if (settings.enabled[g] && MatchesSpec(layout, kGrids[g])) {
+                if (kGrids[g].showFirst) {
+                    firstIndex = total;
+                }
                 present[g] = true;
                 keep = true;
             }
@@ -412,9 +419,14 @@ bool ApplyLayoutSettings(RawVector* vec, bool addCustom) {
         if (total == ARRAYSIZE(entries)) {
             return false;
         }
+        if (grid.showFirst) {
+            firstIndex = total;
+        }
         entries[total++] = {source, &grid};
     }
-    if (kept == count && total == count) {
+    if (firstIndex) {
+        std::rotate(entries, entries + firstIndex, entries + firstIndex + 1);
+    } else if (kept == count && total == count) {
         return false;
     }
 
