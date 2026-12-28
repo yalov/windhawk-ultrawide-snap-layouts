@@ -25,8 +25,10 @@ ultrawide monitors (for example 3440 x 1440):
 
 These are real Windows Snap Layouts, not an overlay. They appear in the
 **Snap Bar** (drag a window to the top of the screen), the **maximize button
-flyout** and **Win+Z**. When enabled, **1 x 2** comes first. All built-in
-layouts stay visible by default.
+flyout** and **Win+Z**. When enabled, **1 x 2** is the first layout.
+Windows may show suggested groups of apps ahead of the layouts. Turn on
+**Hide Windows app suggestions** to put **1 x 2** in the top-left corner.
+All built-in layouts and suggestions stay visible by default.
 
 In **Settings**, hide any of the six built-in layout types individually or
 select **Hide all default Windows 11 layouts** to keep only enabled extras.
@@ -71,6 +73,9 @@ Based on *Windows 11 Native Four Column Snap Layout* by
   $description: >-
     Left and right columns split into top and bottom halves, with a
     full-height middle column (five zones)
+- hideAppSuggestions: false
+  $name: Hide Windows app suggestions
+  $description: Hide the cards with app icons before the layouts in the flyout and Snap Bar.
 - hideAllDefaults: false
   $name: Hide all default Windows 11 layouts
   $description: Keep only enabled extras. Turn this off to use the switches below.
@@ -178,6 +183,7 @@ struct Settings {
     bool hideSideStack : 1;
     bool hideQuad : 1;
     bool hideWideCenter : 1;
+    bool hideAppSuggestions : 1;
 };
 std::atomic<Settings> g_settings;
 
@@ -193,6 +199,7 @@ thread_local int g_layoutsAndSuggestionsCount = -1;
 std::atomic<bool> g_snapLayoutHookClaimed{false};
 
 RawVector* (*Layouts_Original)(void* thisPtr, RawVector* returnBuffer);
+RawVector* (*SuggestedLayouts_Original)(void* thisPtr, RawVector* returnBuffer);
 void* (*EmplaceLayout_Original)(void* vectorThis, const void* sourceLayout);
 void (*LayoutAssign_Original)(RawVector* vectorThis, void* first, SIZE_T count);
 void (*LayoutVectorDtor_Original)(RawVector* vectorThis);
@@ -475,6 +482,22 @@ RawVector* Layouts_Hook(void* thisPtr, RawVector* returnBuffer) {
     return result;
 }
 
+RawVector* SuggestedLayouts_Hook(void* thisPtr, RawVector* returnBuffer) {
+    RawVector* result = SuggestedLayouts_Original(thisPtr, returnBuffer);
+    if (!result || result != returnBuffer || !LayoutAssign_Original ||
+        !g_settings.load().hideAppSuggestions) {
+        return result;
+    }
+
+    // Both pickers build app groups from this copy. An empty range lets
+    // Windows refresh the suggestion list and calculate its own height.
+    const SIZE_T count = GetVectorCount(result, kSnapLayoutSize);
+    if (count && count <= kMaxReasonableLayoutCount) {
+        LayoutAssign_Original(result, nullptr, 0);
+    }
+    return result;
+}
+
 HRESULT LayoutsAndSuggestions_Hook(void* thisPtr, void** value) {
     const HRESULT hr = LayoutsAndSuggestions_Original(thisPtr, value);
     if (SUCCEEDED(hr) && value && *value && !g_inSnapBarLoad) {
@@ -543,6 +566,8 @@ bool HookSnapLayoutDll(bool applyHookOperations) {
     WindhawkUtils::SYMBOL_HOOK snapLayoutDllHooks[] = {
         {{LR"(public: class std::vector<struct SnapLayout,class std::allocator<struct SnapLayout> > __cdecl SnapModel::Layouts(void)const )"},
          &Layouts_Original, Layouts_Hook},
+        {{LR"(public: class std::vector<struct SnapLayout,class std::allocator<struct SnapLayout> > __cdecl SnapModel::SuggestedLayouts(void)const )"},
+         &SuggestedLayouts_Original, SuggestedLayouts_Hook, true},
         {{LR"(private: struct SnapLayout & __cdecl std::vector<struct SnapLayout,class std::allocator<struct SnapLayout> >::_Emplace_one_at_back<struct SnapLayout const &>(struct SnapLayout const &))"},
          &EmplaceLayout_Original},
         {{LR"(private: void __cdecl std::vector<struct SnapLayout,class std::allocator<struct SnapLayout> >::_Assign_counted_range<struct SnapLayout *>(struct SnapLayout *,unsigned __int64))"},
@@ -574,6 +599,9 @@ bool HookSnapLayoutDll(bool applyHookOperations) {
     Wh_Log(L"SnapLayout.dll symbols resolved; zone helpers %s",
            CanRebuildZones() ? L"available"
                              : L"missing (2+1+2 and 1x2 disabled)");
+    if (!SuggestedLayouts_Original) {
+        Wh_Log(L"SuggestedLayouts unavailable, app suggestions unchanged");
+    }
 
     if (applyHookOperations && !Wh_ApplyHookOperations()) {
         Wh_Log(L"Failed to apply SnapLayout.dll hook operations");
@@ -603,6 +631,7 @@ void LoadSettings() {
     settings.hideSideStack = Wh_GetIntSetting(L"hideSideStack") != 0;
     settings.hideQuad = Wh_GetIntSetting(L"hideQuad") != 0;
     settings.hideWideCenter = Wh_GetIntSetting(L"hideWideCenter") != 0;
+    settings.hideAppSuggestions = Wh_GetIntSetting(L"hideAppSuggestions") != 0;
     g_settings.store(settings);
 }
 
