@@ -1,8 +1,8 @@
 // ==WindhawkMod==
 // @id           windows-11-native-ultrawide-snap-layouts
 // @name         Windows 11 Native Ultrawide Snap Layouts
-// @description  Adds native 4x1 and 2+1+2 layouts to the Windows 11 Snap Layouts
-// @version      0.1.0
+// @description  Adds 4x1, 2+1+2 and two-row Snap Layouts and lets you hide Windows 11 defaults
+// @version      0.2.0
 // @author       Lazar Krstic
 // @github       https://github.com/krsticlazar
 // @license      MIT
@@ -21,10 +21,18 @@ ultrawide monitors (for example 3440 x 1440):
 |-----------|-------|
 | 4 x 1     | four equal columns |
 | 2 + 1 + 2 | left and right columns split into top/bottom halves, full-height middle column (five zones) |
+| 1 x 2     | two equal, full-width rows |
 
 These are real Windows Snap Layouts, not an overlay. They appear in the
 **Snap Bar** (drag a window to the top of the screen), the **maximize button
-flyout** and **Win+Z**. All original layouts stay available.
+flyout** and **Win+Z**. All built-in layouts stay visible by default.
+
+In **Settings**, hide any of the six built-in layout types individually or
+select **Hide all default Windows 11 layouts** to keep only enabled extras.
+To show only two rows, select that option, enable **1 x 2** and disable
+**4 x 1** and **2 + 1 + 2**. On displays where Windows already offers two
+rows, the mod reuses that layout. To hide it there, turn off **1 x 2** and
+hide the default 50/50 split.
 
 Windows only snaps to zones that touch at least two edges of the screen. A
 3 x 2 grid can't work natively because its middle cells touch only one edge;
@@ -38,7 +46,8 @@ enabling this one; both hook the same functions.
 Relies on private `SnapLayout.dll` symbols. If a Windows update changes them,
 the mod leaves the native layouts untouched (or Windhawk refuses to load it).
 
-Tested on Windows 11 build 26300.10248 (x86-64), SnapLayout.dll 2610.28001.0.0.
+Version 0.1.0 was tested in Explorer on Windows 11 build 26300.10248 (x86-64).
+Version 0.2.0 was checked against native layouts from SnapLayout.dll 2610.28001.0.0.
 ARM64 is not supported.
 
 ## Credits
@@ -58,6 +67,25 @@ Based on *Windows 11 Native Four Column Snap Layout* by
   $description: >-
     Left and right columns split into top and bottom halves, with a
     full-height middle column (five zones)
+- enable1x2: true
+  $name: Enable 1 x 2 layout
+  $description: Show equal top and bottom halves even when defaults are hidden
+- hideAllDefaults: false
+  $name: Hide all default Windows 11 layouts
+  $description: Keep only enabled extras. Turn this off to use the switches below.
+- hideEqualSplit: false
+  $name: Hide the default 50/50 split
+  $description: Applies to two columns or rows. An enabled 1 x 2 layout stays visible.
+- hideUnequalSplit: false
+  $name: Hide two unequal panes
+- hideThirds: false
+  $name: Hide three equal panes
+- hideSideStack: false
+  $name: Hide one half with two stacked quarters
+- hideQuad: false
+  $name: Hide the 2 x 2 grid
+- hideWideCenter: false
+  $name: Hide three panes with a larger center
 */
 // ==/WindhawkModSettings==
 
@@ -67,7 +95,10 @@ Based on *Windows 11 Native Four Column Snap Layout* by
 
 namespace {
 constexpr SIZE_T kSnapLayoutSize = 0x50, kSnapZoneSize = 0x38;
-enum : SIZE_T { kLayoutColumns = 0x20, kLayoutRows = 0x24, kLayoutZones = 0x28 };
+enum : SIZE_T {
+    kLayoutColumns = 0x20, kLayoutRows = 0x24, kLayoutZones = 0x28,
+    kLayoutColumnGaps = 0x40, kLayoutRowGaps = 0x44,
+};
 enum : SIZE_T {
     kZoneOriginColumn = 0x20, kZoneOriginRow = 0x24, kZoneColumnSpan = 0x28,
     kZoneRowSpan = 0x2C, kZoneGridUnitType = 0x30,
@@ -100,6 +131,12 @@ constexpr ZoneSpec kQuadZones[] = {
     {0, 0, 1, 1}, {1, 0, 1, 1}, {0, 1, 1, 1}, {1, 1, 1, 1}};
 constexpr LayoutSpec kQuad = {2, 2, nullptr, kQuadZones, 4};
 
+constexpr ZoneSpec kHalvesZones[] = {{0, 0, 1, 1}, {1, 0, 1, 1}};
+constexpr LayoutSpec kHalves = {2, 1, nullptr, kHalvesZones, 2};
+
+constexpr ZoneSpec k1x2Zones[] = {
+    {0, 0, 1, 1, L"TopHalfZone"}, {0, 1, 1, 1, L"BottomHalfZone"}};
+
 constexpr ZoneSpec k4x1Zones[] = {
     {0, 0, 1, 1}, {1, 0, 1, 1}, {2, 0, 1, 1}, {3, 0, 1, 1}};
 
@@ -112,7 +149,8 @@ constexpr ZoneSpec k212Zones[] = {
 
 constexpr LayoutSpec kGrids[] = {
     {4, 1, L"enable4x1", k4x1Zones, ARRAYSIZE(k4x1Zones)},
-    {3, 2, L"enable212", k212Zones, ARRAYSIZE(k212Zones)}};
+    {3, 2, L"enable212", k212Zones, ARRAYSIZE(k212Zones)},
+    {1, 2, L"enable1x2", k1x2Zones, ARRAYSIZE(k1x2Zones)}};
 constexpr bool LayoutsFit() {
     for (const LayoutSpec& spec : kGrids) {
         if (spec.zoneCount > kMaxReasonableZoneCount) {
@@ -127,13 +165,24 @@ constexpr bool LayoutsFit() {
     return true;
 }
 static_assert(LayoutsFit());
-std::atomic<bool> g_gridEnabled[ARRAYSIZE(kGrids)];
+
+struct Settings {
+    bool enabled[ARRAYSIZE(kGrids)];
+    bool hideAll : 1;
+    bool hideEqualSplit : 1;
+    bool hideUnequalSplit : 1;
+    bool hideThirds : 1;
+    bool hideSideStack : 1;
+    bool hideQuad : 1;
+    bool hideWideCenter : 1;
+};
+std::atomic<Settings> g_settings;
 
 thread_local bool g_inSnapBarLoad = false;
 thread_local bool g_snapBarCustomAdded = false;
 
 thread_local SIZE_T g_flyoutLayoutsBefore = 0;
-thread_local SIZE_T g_flyoutLayoutsAdded = 0;
+thread_local SIZE_T g_flyoutLayoutsAfter = 0;
 
 thread_local void* g_layoutsAndSuggestionsVector = nullptr;
 thread_local int g_layoutsAndSuggestionsCount = -1;
@@ -142,6 +191,8 @@ std::atomic<bool> g_snapLayoutHookClaimed{false};
 
 RawVector* (*Layouts_Original)(void* thisPtr, RawVector* returnBuffer);
 void* (*EmplaceLayout_Original)(void* vectorThis, const void* sourceLayout);
+void (*LayoutAssign_Original)(RawVector* vectorThis, void* first, SIZE_T count);
+void (*LayoutVectorDtor_Original)(RawVector* vectorThis);
 void* (*SnapZoneCtor_Original)(void* thisPtr, const void* name,
                                const unsigned int* origin,
                                const unsigned int* span, int gridUnitType);
@@ -192,7 +243,9 @@ bool MatchesSpec(const void* layout, const LayoutSpec& spec) {
                     U32(zone, kZoneOriginRow) == z.row &&
                     U32(zone, kZoneColumnSpan) == z.columnSpan &&
                     U32(zone, kZoneRowSpan) == z.rowSpan;
-            used[j] = found;
+            if (found) {
+                used[j] = true;
+            }
         }
         if (!found) {
             return false;
@@ -201,7 +254,7 @@ bool MatchesSpec(const void* layout, const LayoutSpec& spec) {
     return true;
 }
 
-bool CanGrowZones() {
+bool CanRebuildZones() {
     return SnapZoneCtor_Original && SnapZoneDtor_Original &&
            ZoneAssign_Original;
 }
@@ -228,8 +281,15 @@ struct MsvcWString {
 static_assert(sizeof(MsvcWString) == 0x20);
 
 bool PatchToLayout(void* layout, const LayoutSpec& spec) {
-    if (!MatchesSpec(layout, kQuad)) {
-        Wh_Log(L"Cloned layout no longer matches the native 2x2 structure");
+    if (spec.zoneCount == 2) {
+        // Transpose the native two-window split, including the preview gaps.
+        if (!MatchesSpec(layout, kHalves) ||
+            U32(layout, kLayoutColumnGaps) != 1 || U32(layout, kLayoutRowGaps)) {
+            return false;
+        }
+        U32(layout, kLayoutColumnGaps) = 0;
+        U32(layout, kLayoutRowGaps) = 1;
+    } else if (!MatchesSpec(layout, kQuad)) {
         return false;
     }
 
@@ -268,57 +328,119 @@ bool PatchToLayout(void* layout, const LayoutSpec& spec) {
     return MatchesSpec(layout, spec);
 }
 
-SIZE_T AppendCustomLayouts(RawVector* vec) {
-    if (!EmplaceLayout_Original) {
-        return 0;
+bool HideDefault(const void* layout, SIZE_T zones, const Settings& settings) {
+    if (settings.hideAll) {
+        return true;
     }
 
-    SIZE_T added = 0;
-    for (SIZE_T g = 0; g < ARRAYSIZE(kGrids); g++) {
-        const LayoutSpec& grid = kGrids[g];
-        if (!g_gridEnabled[g] || (grid.zoneCount != 4 && !CanGrowZones())) {
-            continue;
+    const unsigned int columns = U32(layout, kLayoutColumns);
+    const unsigned int rows = U32(layout, kLayoutRows);
+    if (columns == 2 && rows == 2) {
+        return (zones == 3 && settings.hideSideStack) ||
+               (settings.hideQuad && MatchesSpec(layout, kQuad));
+    }
+
+    // Windows varies the split ratios and order with the available work area.
+    if (columns == 1 || rows == 1) {
+        const unsigned int units = columns == 1 ? rows : columns;
+        if (zones == 2) {
+            return units == 2 ? settings.hideEqualSplit
+                              : settings.hideUnequalSplit;
+        }
+        if (zones == 3) {
+            return units == 3 ? settings.hideThirds : settings.hideWideCenter;
+        }
+    }
+    return false;
+}
+
+// Return whether we appended any custom layouts during this call.
+bool ApplyLayoutSettings(RawVector* vec, bool addCustom) {
+    const SIZE_T count = GetVectorCount(vec, kSnapLayoutSize);
+    if (!count || count > kMaxReasonableLayoutCount ||
+        !EmplaceLayout_Original || !LayoutAssign_Original ||
+        !LayoutVectorDtor_Original) {
+        return false;
+    }
+
+    const Settings settings = g_settings.load();
+    const void* quad = nullptr;
+    const void* halves = nullptr;
+    struct Entry {
+        const void* source;
+        const LayoutSpec* convertTo;
+    };
+    Entry entries[kMaxReasonableLayoutCount];
+    SIZE_T total = 0;
+    bool present[ARRAYSIZE(kGrids)] = {};
+    for (SIZE_T i = 0; i < count; i++) {
+        const BYTE* layout = (const BYTE*)vec->first + i * kSnapLayoutSize;
+        const SIZE_T zones = GetVectorCount(Zones(layout), kSnapZoneSize);
+        if (!zones || zones > kMaxReasonableZoneCount ||
+            !U32(layout, kLayoutColumns) || !U32(layout, kLayoutRows)) {
+            return false;
+        }
+        if (MatchesSpec(layout, kQuad)) {
+            quad = layout;
+        }
+        if (MatchesSpec(layout, kHalves)) {
+            halves = layout;
         }
 
-        const SIZE_T count = GetVectorCount(vec, kSnapLayoutSize);
-        if (count == 0 || count > kMaxReasonableLayoutCount) {
-            Wh_Log(L"Invalid Snap Layout count: %zu", count);
-            break;
-        }
-
-        const BYTE* vectorFirst = (const BYTE*)vec->first;
-        SIZE_T sourceIndex = count;
-        bool duplicate = false;
-        for (SIZE_T i = 0; i < count && !duplicate; i++) {
-            const BYTE* candidate = vectorFirst + i * kSnapLayoutSize;
-            duplicate = MatchesSpec(candidate, grid);
-            if (sourceIndex == count && MatchesSpec(candidate, kQuad)) {
-                sourceIndex = i;
+        // Portrait sets already include 1 x 2. Reuse it even if the user
+        // hides all defaults and wants only the added layouts.
+        bool keep = !HideDefault(layout, zones, settings);
+        for (SIZE_T g = 0; g < ARRAYSIZE(kGrids); g++) {
+            if (settings.enabled[g] && MatchesSpec(layout, kGrids[g])) {
+                present[g] = true;
+                keep = true;
             }
         }
-        if (duplicate) {
-            continue;
-        }
-        if (sourceIndex == count) {
-            Wh_Log(L"No compatible native 2x2 layout found");
-            break;
-        }
-
-        void* newLayout = EmplaceLayout_Original(
-            vec, vectorFirst + sourceIndex * kSnapLayoutSize);
-        if (!newLayout || newLayout != (BYTE*)vec->last - kSnapLayoutSize) {
-            Wh_Log(L"Unexpected appended layout position");
-            break;
-        }
-
-        added++;
-
-        if (!PatchToLayout(newLayout, grid)) {
-            Wh_Log(L"Failed to convert cloned layout (%s)", grid.setting);
-            break;
+        if (keep) {
+            entries[total++] = {layout, nullptr};
         }
     }
-    return added;
+
+    const SIZE_T kept = total;
+    for (SIZE_T g = 0; addCustom && g < ARRAYSIZE(kGrids); g++) {
+        const LayoutSpec& grid = kGrids[g];
+        const void* source = grid.zoneCount == 2 ? halves : quad;
+        if (!settings.enabled[g] || present[g] || !source ||
+            (grid.zoneCount != 4 && !CanRebuildZones())) {
+            continue;
+        }
+        if (total == ARRAYSIZE(entries)) {
+            return false;
+        }
+        entries[total++] = {source, &grid};
+    }
+    if (kept == count && total == count) {
+        return false;
+    }
+
+    // Stage copies so a hidden layout can still serve as a template, and
+    // leave the returned vector intact if conversion or validation fails.
+    struct StagedLayouts {
+        RawVector layouts{};
+        ~StagedLayouts() { LayoutVectorDtor_Original(&layouts); }
+    } staged;
+    for (SIZE_T i = 0; i < total; i++) {
+        const Entry& entry = entries[i];
+        void* clone = EmplaceLayout_Original(&staged.layouts, entry.source);
+        if (!clone || clone != (BYTE*)staged.layouts.last - kSnapLayoutSize) {
+            return false;
+        }
+        if (entry.convertTo && !PatchToLayout(clone, *entry.convertTo)) {
+            Wh_Log(L"Failed to convert cloned layout (%s)",
+                   entry.convertTo->setting);
+            return false;
+        }
+    }
+    if (GetVectorCount(&staged.layouts, kSnapLayoutSize) != total) {
+        return false;
+    }
+    LayoutAssign_Original(vec, staged.layouts.first, total);
+    return total > kept;
 }
 
 RawVector* Layouts_Hook(void* thisPtr, RawVector* returnBuffer) {
@@ -328,15 +450,16 @@ RawVector* Layouts_Hook(void* thisPtr, RawVector* returnBuffer) {
     }
 
     if (g_inSnapBarLoad) {
-        if (!g_snapBarCustomAdded) {
-            g_snapBarCustomAdded = AppendCustomLayouts(result) > 0;
+        if (ApplyLayoutSettings(result, !g_snapBarCustomAdded)) {
+            g_snapBarCustomAdded = true;
         }
         return result;
     }
 
     g_layoutsAndSuggestionsCount = -1;
     g_flyoutLayoutsBefore = GetVectorCount(result, kSnapLayoutSize);
-    g_flyoutLayoutsAdded = AppendCustomLayouts(result);
+    ApplyLayoutSettings(result, true);
+    g_flyoutLayoutsAfter = GetVectorCount(result, kSnapLayoutSize);
     return result;
 }
 
@@ -363,18 +486,23 @@ HRESULT PickerHeight_Hook(void* thisPtr, int* value) {
     const SIZE_T perRow = g_flyoutLayoutsBefore == 4   ? 2
                           : g_flyoutLayoutsBefore == 6 ? 3
                                                        : 0;
-    const SIZE_T added = g_flyoutLayoutsAdded;
-    if (FAILED(hr) || !value || !perRow || added == 0 ||
-        g_layoutsAndSuggestionsCount <= 0 ||
-        static_cast<SIZE_T>(g_layoutsAndSuggestionsCount) <= added) {
+    if (FAILED(hr) || !value || !perRow || g_layoutsAndSuggestionsCount <= 0 ||
+        g_flyoutLayoutsBefore == g_flyoutLayoutsAfter) {
         return hr;
     }
 
     const SIZE_T after = static_cast<SIZE_T>(g_layoutsAndSuggestionsCount);
-    const SIZE_T rowsAfter = (after + perRow - 1) / perRow;
-    const SIZE_T rowsBefore = (after - added + perRow - 1) / perRow;
-    *value += static_cast<int>(rowsAfter - rowsBefore) *
-              kAdditionalLayoutRowHeight;
+    if (after < g_flyoutLayoutsAfter) {
+        return hr;
+    }
+    // Keep Windows' suggestions in both counts when calculating the row delta.
+    const SIZE_T before = after - g_flyoutLayoutsAfter + g_flyoutLayoutsBefore;
+    const int rowsAfter = static_cast<int>((after + perRow - 1) / perRow);
+    const int rowsBefore = static_cast<int>((before + perRow - 1) / perRow);
+    const int delta = (rowsAfter - rowsBefore) * kAdditionalLayoutRowHeight;
+    if (*value > -delta) {
+        *value += delta;
+    }
     return hr;
 }
 
@@ -405,6 +533,10 @@ bool HookSnapLayoutDll(bool applyHookOperations) {
          &Layouts_Original, Layouts_Hook},
         {{LR"(private: struct SnapLayout & __cdecl std::vector<struct SnapLayout,class std::allocator<struct SnapLayout> >::_Emplace_one_at_back<struct SnapLayout const &>(struct SnapLayout const &))"},
          &EmplaceLayout_Original},
+        {{LR"(private: void __cdecl std::vector<struct SnapLayout,class std::allocator<struct SnapLayout> >::_Assign_counted_range<struct SnapLayout *>(struct SnapLayout *,unsigned __int64))"},
+         &LayoutAssign_Original},
+        {{LR"(public: __cdecl std::vector<struct SnapLayout,class std::allocator<struct SnapLayout> >::~vector<struct SnapLayout,class std::allocator<struct SnapLayout> >(void))"},
+         &LayoutVectorDtor_Original},
         {{LR"(public: __cdecl SnapZone::SnapZone(class std::basic_string<wchar_t,struct std::char_traits<wchar_t>,class std::allocator<wchar_t> > const &,struct Origin const &,struct Span const &,enum winrt::Windows::UI::Xaml::GridUnitType))"},
          &SnapZoneCtor_Original, nullptr, true},
         {{LR"(public: __cdecl SnapZone::~SnapZone(void))"},
@@ -428,7 +560,8 @@ bool HookSnapLayoutDll(bool applyHookOperations) {
     }
 
     Wh_Log(L"SnapLayout.dll symbols resolved; zone helpers %s",
-           CanGrowZones() ? L"available" : L"missing (2+1+2 disabled)");
+           CanRebuildZones() ? L"available"
+                             : L"missing (2+1+2 and 1x2 disabled)");
 
     if (applyHookOperations && !Wh_ApplyHookOperations()) {
         Wh_Log(L"Failed to apply SnapLayout.dll hook operations");
@@ -447,9 +580,18 @@ HMODULE WINAPI LoadLibraryExW_Hook(LPCWSTR lpLibFileName, HANDLE hFile,
 }
 
 void LoadSettings() {
+    Settings settings{};
     for (SIZE_T i = 0; i < ARRAYSIZE(kGrids); i++) {
-        g_gridEnabled[i] = Wh_GetIntSetting(kGrids[i].setting) != 0;
+        settings.enabled[i] = Wh_GetIntSetting(kGrids[i].setting) != 0;
     }
+    settings.hideAll = Wh_GetIntSetting(L"hideAllDefaults") != 0;
+    settings.hideEqualSplit = Wh_GetIntSetting(L"hideEqualSplit") != 0;
+    settings.hideUnequalSplit = Wh_GetIntSetting(L"hideUnequalSplit") != 0;
+    settings.hideThirds = Wh_GetIntSetting(L"hideThirds") != 0;
+    settings.hideSideStack = Wh_GetIntSetting(L"hideSideStack") != 0;
+    settings.hideQuad = Wh_GetIntSetting(L"hideQuad") != 0;
+    settings.hideWideCenter = Wh_GetIntSetting(L"hideWideCenter") != 0;
+    g_settings.store(settings);
 }
 
 }
